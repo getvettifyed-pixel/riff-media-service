@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, subprocess, sys, threading, urllib.request, uuid
+import hashlib, json, os, re, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["RIFF_TOKEN"]
@@ -17,12 +17,22 @@ def model():
     return _model
 
 def fetch(url, dest):
-    req = urllib.request.Request(url, headers={"User-Agent": "Riff/1.0"})
-    with urllib.request.urlopen(req, timeout=100) as r, open(dest, "wb") as f:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk: break
-            f.write(chunk)
+    cache = os.path.join(MEDIA, "cache-" + hashlib.sha256(url.encode()).hexdigest()[:24] + ".mp4")
+    if os.path.isfile(cache) and os.path.getsize(cache) > 10000:
+        import shutil; shutil.copyfile(cache, dest); return
+    last = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Accept": "*/*"})
+            with urllib.request.urlopen(req, timeout=100) as r, open(dest, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk: break
+                    f.write(chunk)
+            import shutil; shutil.copyfile(dest, cache); return
+        except Exception as e:
+            last = e; time.sleep(5 * (attempt + 1))
+    raise last
 
 def srt_time(s):
     ms = int(round(s * 1000)); h, ms = divmod(ms, 3600000); m, ms = divmod(ms, 60000); sec, ms = divmod(ms, 1000)
