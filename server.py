@@ -132,15 +132,15 @@ class H(BaseHTTPRequestHandler):
             self.send_json(200, {"language": info.language,
                                  "provider": f"faster-whisper-{MODEL_NAME}", "segments": segs})
         finally:
-            cleanup(src, wav)
+            cleanup(wav)
     def render(self, body):
-        start, end = float(body["start_seconds"]), float(body["end_seconds"])
+        start, end = float(body["start_seconds"]), float(body["end_seconds"]); url = body["media_url"]
         src = os.path.join(MEDIA, "src-"+hashlib.sha256(url.encode()).hexdigest()[:24]+".mp4")
         clip_id = re.sub(r"[^\w\-]", "", str(body.get("clip_id") or uuid.uuid4().hex))
         out_name = f"clip-{clip_id}.mp4"; out = os.path.join(MEDIA, out_name)
         srt = None
         try:
-            fetch(body["media_url"], src)
+            (os.path.exists(src) and os.path.getsize(src)>10000) or fetch(url, src)
             caps = body.get("captions") or []
             vf = ("fps=8,scale=270:480:force_original_aspect_ratio=increase,crop=270:480" if end-start>35 else f"fps=24,scale={RENDER_W}:{RENDER_H}:force_original_aspect_ratio=increase,crop={RENDER_W}:{RENDER_H}")
             if caps:
@@ -150,7 +150,7 @@ class H(BaseHTTPRequestHandler):
                         f.write(f"{i}\n{srt_time(float(c['start']))} --> {srt_time(float(c['end']))}\n{c['text']}\n\n")
                 vf += f",subtitles={srt}:force_style='FontSize=16,Alignment=2,MarginV=40,Bold=1'"
             subprocess.run(["ffmpeg","-v","error","-y","-threads","2","-ss",str(start),"-i",src,
-                            "-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","ultrafast","-x264-params","ref=1:bframes=0:scenecut=0:rc-lookahead=0","-crf",("34" if end-start>35 else "28"),
+                            "-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","ultrafast","-x264-params","ref=1:bframes=0:scenecut=0:rc-lookahead=0","-crf",("34" if end-start>35 else "28"),"-crf",("34" if end-start>35 else "28"),
                             "-c:a","aac","-movflags","+faststart",out], check=True, timeout=260)
             thumb_name = f"clip-{clip_id}.jpg"; thumb = os.path.join(MEDIA, thumb_name)
             subprocess.run(["ffmpeg","-v","error","-y","-threads","2","-ss","1","-i",out,"-frames:v","1",thumb],
@@ -162,7 +162,7 @@ class H(BaseHTTPRequestHandler):
                                  "width": RENDER_W, "height": RENDER_H,
                                  "duration_seconds": round(end-start,2), "bytes": os.path.getsize(out)})
         finally:
-            cleanup(src, *([srt] if srt else []))
+            cleanup(*([srt] if srt else []))
 
 if __name__ == "__main__":
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8791"))), H).serve_forever()
