@@ -5,7 +5,7 @@ Changes vs v1: tiny Whisper (was base), 1 CPU thread, beam 1, jobs serialized,
 (was whole-file read), source cleanup, no cache copy, gentler fetch retries
 honoring Retry-After. Contract unchanged: POST /v1/transcribe, POST /v1/render,
 GET /v1/health, GET /media/<file>, Bearer RIFF_TOKEN."""
-import json, os, re, subprocess, threading, time, urllib.request, urllib.error, uuid
+import hashlib, json, os, re, subprocess, threading, time, urllib.request, urllib.error, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ["RIFF_TOKEN"]
@@ -114,13 +114,13 @@ class H(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(e)[:240]})
     def transcribe(self, body):
         url = body.get("audio_url") or body.get("media_url")
-        src = os.path.join(MEDIA, f"src-{uuid.uuid4().hex}.mp4"); wav = src + ".wav"
+        src = os.path.join(MEDIA, "src-"+hashlib.sha256(url.encode()).hexdigest()[:24]+".mp4"); wav = src + ".wav"
         try:
-            fetch(url, src)
-            subprocess.run(["ffmpeg","-v","error","-y","-threads","1","-i",src,"-vn","-ac","1","-ar","16000",wav],
+            (os.path.exists(src) and os.path.getsize(src)>10000) or fetch(url, src)
+            subprocess.run(["ffmpeg","-v","error","-y","-threads","2","-i",src,"-vn","-ac","1","-ar","16000",wav],
                            check=True, timeout=100)
             import numpy as np
-            raw = subprocess.run(["ffmpeg","-v","error","-threads","1","-i",wav,"-f","f32le","-ac","1","-ar","16000","-"],
+            raw = subprocess.run(["ffmpeg","-v","error","-threads","2","-i",wav,"-f","f32le","-ac","1","-ar","16000","-"],
                                  check=True, timeout=100, capture_output=True).stdout
             audio = np.frombuffer(raw, dtype=np.float32).copy(); del raw
             for vad in (True, False):
@@ -135,25 +135,25 @@ class H(BaseHTTPRequestHandler):
             cleanup(src, wav)
     def render(self, body):
         start, end = float(body["start_seconds"]), float(body["end_seconds"])
-        src = os.path.join(MEDIA, f"src-{uuid.uuid4().hex}.mp4")
+        src = os.path.join(MEDIA, "src-"+hashlib.sha256(url.encode()).hexdigest()[:24]+".mp4")
         clip_id = re.sub(r"[^\w\-]", "", str(body.get("clip_id") or uuid.uuid4().hex))
         out_name = f"clip-{clip_id}.mp4"; out = os.path.join(MEDIA, out_name)
         srt = None
         try:
             fetch(body["media_url"], src)
             caps = body.get("captions") or []
-            vf = f"scale={RENDER_W}:{RENDER_H}:force_original_aspect_ratio=increase,crop={RENDER_W}:{RENDER_H}"
+            vf = ("fps=8,scale=270:480:force_original_aspect_ratio=increase,crop=270:480" if end-start>35 else f"fps=24,scale={RENDER_W}:{RENDER_H}:force_original_aspect_ratio=increase,crop={RENDER_W}:{RENDER_H}")
             if caps:
                 srt = os.path.join(MEDIA, f"cap-{clip_id}.srt")
                 with open(srt, "w") as f:
                     for i, c in enumerate(caps, 1):
                         f.write(f"{i}\n{srt_time(float(c['start']))} --> {srt_time(float(c['end']))}\n{c['text']}\n\n")
                 vf += f",subtitles={srt}:force_style='FontSize=16,Alignment=2,MarginV=40,Bold=1'"
-            subprocess.run(["ffmpeg","-v","error","-y","-threads","1","-ss",str(start),"-i",src,
-                            "-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","ultrafast","-crf","26",
-                            "-c:a","aac","-movflags","+faststart",out], check=True, timeout=110)
+            subprocess.run(["ffmpeg","-v","error","-y","-threads","2","-ss",str(start),"-i",src,
+                            "-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","ultrafast","-x264-params","ref=1:bframes=0:scenecut=0:rc-lookahead=0","-crf",("34" if end-start>35 else "28"),
+                            "-c:a","aac","-movflags","+faststart",out], check=True, timeout=260)
             thumb_name = f"clip-{clip_id}.jpg"; thumb = os.path.join(MEDIA, thumb_name)
-            subprocess.run(["ffmpeg","-v","error","-y","-threads","1","-ss","1","-i",out,"-frames:v","1",thumb],
+            subprocess.run(["ffmpeg","-v","error","-y","-threads","2","-ss","1","-i",out,"-frames:v","1",thumb],
                            check=False, timeout=30)
             host = self.headers.get("Host", "")
             base = PUBLIC or (f"http://{host}" if host.startswith(("127.", "localhost")) else f"https://{host}")
